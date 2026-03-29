@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Simulador Completo: Sistemas Distribuídos</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f4f7f6; color: #333;
+            display: flex; flex-direction: column; align-items: center; padding: 20px;
+        }
+        h1 { color: #2c3e50; margin-bottom: 5px; text-align: center; }
+        p.subtitle { color: #7f8c8d; margin-bottom: 30px; text-align: center; max-width: 800px; }
+        
+        .controls { margin-bottom: 30px; display: flex; gap: 15px; }
+        button {
+            background-color: #e67e22; color: white; border: none;
+            padding: 12px 24px; font-size: 16px; border-radius: 5px;
+            cursor: pointer; box-shadow: 0 4px 6px rgba(0,0,0,0.1);
+            transition: all 0.2s; font-weight: bold;
+        }
+        button:hover { background-color: #d35400; transform: translateY(-2px); }
+
+        .network-container {
+            display: flex; justify-content: space-between; align-items: center;
+            width: 1000px; height: 500px; background: white;
+            border-radius: 12px; box-shadow: 0 10px 20px rgba(0,0,0,0.05);
+            padding: 40px; position: relative; overflow: visible;
+        }
+
+        .node {
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            border-radius: 8px; font-weight: bold; color: white; text-align: center;
+            box-shadow: 0 4px 8px rgba(0,0,0,0.2); position: relative; z-index: 5;
+        }
+
+        .clients-column { display: flex; flex-direction: column; gap: 80px; }
+        .client { width: 110px; height: 110px; background-color: #34495e; }
+        .load-balancer { width: 140px; height: 140px; background-color: #27ae60; border-radius: 50%; }
+        
+        .servers { display: flex; flex-direction: column; gap: 25px; }
+        .server { 
+            width: 190px; height: 110px; background-color: #8e44ad; 
+            padding-top: 10px; box-sizing: border-box; transition: background 0.3s;
+        }
+        .server.locked { background-color: #c0392b; }
+
+        .server-title { font-size: 13px; margin-bottom: 5px; }
+        .lock-icon { font-size: 16px; display: none; margin-bottom: 5px; }
+        .locked .lock-icon { display: block; }
+        
+        /* Fila de espera ao lado de cada servidor */
+        .queue-area {
+            position: absolute; left: -45px; top: 0; bottom: 0;
+            display: flex; flex-direction: column; justify-content: center; gap: 4px;
+        }
+
+        .packet {
+            width: 16px; height: 16px; border-radius: 50%; position: absolute; z-index: 10;
+            transition: all 0.8s cubic-bezier(0.25, 0.1, 0.25, 1);
+        }
+        .packet-clientA { background-color: #3498db; box-shadow: 0 0 10px #3498db; }
+        .packet-clientB { background-color: #e74c3c; box-shadow: 0 0 10px #e74c3c; }
+
+        .waiting-packet {
+            position: static !important;
+            animation: pulse-wait 0.8s infinite alternate;
+            border: 2px solid white;
+        }
+
+        @keyframes pulse-wait {
+            0% { transform: scale(0.8); opacity: 0.5; }
+            100% { transform: scale(1.1); opacity: 1; }
+        }
+
+        .label { margin-top: 8px; font-size: 12px; color: #ecf0f1; font-weight: normal;}
+    </style>
+</head>
+<body>
+
+    <h1>Simulador: Replicação, Concorrência e Lock</h1>
+    <p class="subtitle">
+	<b>Transparência de Replicação</b>: Os clientes enxergam apenas o IP do Balanceador.<br>
+	<b>Transparência de Concorrência</b>: O servidor processa os pacotes do Cliente A e do Cliente B simultaneamente usando Threads.<br>
+        Os clientes acessam o <b>Balanceador</b> (Replicação). Se dois clientes caírem no mesmo servidor, 
+        o segundo entrará em <b>Fila de Espera</b> (Exclusão Mútua) para evitar corrupção de dados.
+    </p>
+
+    <div class="controls">
+        <button onclick="sendConcurrentRequests()">Disparar Tráfego (A + B)</button>
+    </div>
+
+    <div class="network-container" id="network">
+        <div class="clients-column">
+            <div class="node client" id="clientA">Cliente A <div class="label" style="color: #63cdda;">(Azul)</div></div>
+            <div class="node client" id="clientB">Cliente B <div class="label" style="color: #ff7675;">(Vermelho)</div></div>
+        </div>
+
+        <div class="node load-balancer" id="lbNode">Balanceador<br><div class="label">IP Único</div></div>
+
+        <div class="servers">
+            <div class="node server" id="server1">
+                <div class="server-title">Servidor 1</div>
+                <div class="lock-icon">🔒 LOCK</div>
+                <div class="queue-area" id="queue1"></div>
+            </div>
+            <div class="node server" id="server2">
+                <div class="server-title">Servidor 2</div>
+                <div class="lock-icon">🔒 LOCK</div>
+                <div class="queue-area" id="queue2"></div>
+            </div>
+            <div class="node server" id="server3">
+                <div class="server-title">Servidor 3</div>
+                <div class="lock-icon">🔒 LOCK</div>
+                <div class="queue-area" id="queue3"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Estado independente para cada um dos 3 servidores
+        const serversData = {
+            1: { isLocked: false, queue: [] },
+            2: { isLocked: false, queue: [] },
+            3: { isLocked: false, queue: [] }
+        };
+
+        function getCenterCoords(element) {
+            const containerRect = document.getElementById('network').getBoundingClientRect();
+            const rect = element.getBoundingClientRect();
+            return {
+                x: rect.left - containerRect.left + rect.width / 2,
+                y: rect.top - containerRect.top + rect.height / 2
+            };
+        }
+
+        function sendConcurrentRequests() {
+            const posA = getCenterCoords(document.getElementById('clientA'));
+            const posB = getCenterCoords(document.getElementById('clientB'));
+            const lbPos = getCenterCoords(document.getElementById('lbNode'));
+
+            // Dispara rajadas de pacotes dos dois clientes
+            for (let i = 0; i < 4; i++) {
+                setTimeout(() => {
+                    createPacket(posA, lbPos, 'clientA');
+                    setTimeout(() => createPacket(posB, lbPos, 'clientB'), 200);
+                }, i * 600);
+            }
+        }
+
+        function createPacket(startPos, lbPos, type) {
+            const network = document.getElementById('network');
+            const packet = document.createElement('div');
+            packet.className = `packet packet-${type}`;
+            packet.style.left = (startPos.x - 8) + 'px';
+            packet.style.top = (startPos.y - 8) + 'px';
+            network.appendChild(packet);
+
+            // 1. Vai para o Load Balancer
+            setTimeout(() => {
+                packet.style.left = (lbPos.x - 8) + 'px';
+                packet.style.top = (lbPos.y - 8) + 'px';
+            }, 50);
+
+            // 2. Load Balancer escolhe um servidor aleatório (Replicação)
+            setTimeout(() => {
+                const serverId = Math.floor(Math.random() * 3) + 1;
+                const serverEl = document.getElementById('server' + serverId);
+                const sPos = getCenterCoords(serverEl);
+
+                // Move para a entrada do servidor escolhido
+                packet.style.left = (sPos.x - 110) + 'px';
+                packet.style.top = (sPos.y - 8) + 'px';
+
+                // 3. Tenta entrar no servidor (Lógica de Lock)
+                setTimeout(() => {
+                    handleArrival(packet, serverId, type);
+                }, 850);
+            }, 900);
+        }
+
+        function handleArrival(packet, serverId, type) {
+            if (serversData[serverId].isLocked) {
+                // Servidor ocupado -> Vai para a fila visual deste servidor
+                packet.remove();
+                const queueArea = document.getElementById('queue' + serverId);
+                const waitIcon = document.createElement('div');
+                waitIcon.className = `packet packet-${type} waiting-packet`;
+                queueArea.appendChild(waitIcon);
+                serversData[serverId].queue.push({ element: waitIcon, type: type });
+            } else {
+                // Servidor livre -> Começa a processar
+                startProcessing(packet, serverId, type);
+            }
+        }
+
+        function startProcessing(packet, serverId, type) {
+            serversData[serverId].isLocked = true;
+            const serverEl = document.getElementById('server' + serverId);
+            serverEl.classList.add('locked');
+
+            const sPos = getCenterCoords(serverEl);
+            packet.style.left = (sPos.x - 8) + 'px'; // Entra no centro do servidor
+
+            // Simula processamento (3 segundos)
+            setTimeout(() => {
+                packet.remove();
+                serversData[serverId].isLocked = false;
+                serverEl.classList.remove('locked');
+
+                // Após terminar, verifica se há alguém na fila deste servidor
+                checkQueue(serverId);
+            }, 3000);
+        }
+
+        function checkQueue(serverId) {
+            if (serversData[serverId].queue.length > 0) {
+                const nextRequest = serversData[serverId].queue.shift();
+                nextRequest.element.remove(); // Remove da fila visual
+
+                // Cria um novo pacote "entrando" no servidor
+                const serverEl = document.getElementById('server' + serverId);
+                const sPos = getCenterCoords(serverEl);
+                const newPacket = document.createElement('div');
+                newPacket.className = `packet packet-${nextRequest.type}`;
+                newPacket.style.left = (sPos.x - 110) + 'px';
+                newPacket.style.top = (sPos.y - 8) + 'px';
+                document.getElementById('network').appendChild(newPacket);
+
+                setTimeout(() => startProcessing(newPacket, serverId, nextRequest.type), 100);
+            }
+        }
+    </script>
+</body>
+</html>
